@@ -1,0 +1,6 @@
+{
+  "name": "Accounting & ICT Hub",
+  "description": "বাংলাদেশের শিক্ষার্থীদের জন্য ICT, হিসাববিজ্ঞান ও ফিন্যান্স শিক্ষার উন্মুক্ত একাডেমিক প্ল্যাটফর্ম।",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
