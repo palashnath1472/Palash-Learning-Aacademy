@@ -83,8 +83,7 @@ export const AdminQuizzesTab: React.FC<AdminQuizzesTabProps> = ({
               সকল শিক্ষার্থীর কুইজ ফলাফল দেখার জন্য Admin Read RLS Policy প্রয়োজন
             </p>
             <p className="leading-relaxed">
-              <span className="font-semibold">ডাটাবেস ও নিরাপত্তা</span> ট্যাব থেকে{' '}
-              <code className="font-[var(--font-mono)]">supabase/admin_panel_migration.sql</code> রান করলে সকল শিক্ষার্থীর কুইজ ইতিহাস এখানে দেখা যাবে।
+              <span className="font-semibold">ডাটাবেস ও নিরাপত্তা</span> ট্যাব থেকে Firestore Rules এবং কালেকশন সংযোগ যাচাই করুন।
             </p>
           </div>
         </div>

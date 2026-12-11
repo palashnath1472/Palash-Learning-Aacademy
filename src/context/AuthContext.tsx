@@ -5,20 +5,44 @@ import React, {
   useEffect,
   useState,
 } from 'react';
-import { Session, User } from '@supabase/supabase-js';
-import { isSupabaseConfigured, supabase } from '../lib/supabaseClient';
+import {
+  onAuthStateChanged,
+  signInWithPopup,
+  signOut,
+  updateProfile as updateFirebaseProfile,
+  User as FirebaseUser,
+} from 'firebase/auth';
+import {
+  doc,
+  getDoc,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+} from 'firebase/firestore';
+import {
+  auth,
+  db,
+  googleProvider,
+  handleFirestoreError,
+  isFirebaseConfigured,
+  OperationType,
+  toIsoTimestamp,
+} from '../lib/firebaseClient';
 import { StudentProfile, UserRole } from '../types/student';
 
-interface RegisterPayload {
-  fullName: string;
-  email: string;
-  password: string;
-  academicLevel: string;
-}
+const BOOTSTRAPPED_ADMIN_EMAIL = 'palashnath1472@gmail.com';
+const VALID_ACADEMIC_LEVELS = [
+  'SSC (নবম-দশম)',
+  'HSC (একাদশ-দ্বাদশ)',
+  'বিবিএ / স্নাতক',
+] as const;
 
-interface LoginPayload {
-  email: string;
-  password: string;
+export interface AuthUser {
+  id: string;
+  uid: string;
+  email: string | null;
+  displayName: string | null;
+  emailVerified: boolean;
 }
 
 interface ProfileUpdatePayload {
@@ -31,19 +55,17 @@ interface ProfileUpdatePayload {
 interface AuthActionResult {
   success: boolean;
   errorMessage?: string;
-  requiresEmailVerification?: boolean;
   role?: UserRole | null;
 }
 
 interface AuthContextValue {
-  isSupabaseConfigured: boolean;
+  isFirebaseConfigured: boolean;
   isLoading: boolean;
-  session: Session | null;
-  user: User | null;
+  authReady: boolean;
+  user: AuthUser | null;
   profile: StudentProfile | null;
   role: UserRole | null;
-  registerStudent: (payload: RegisterPayload) => Promise<AuthActionResult>;
-  loginStudent: (payload: LoginPayload) => Promise<AuthActionResult>;
+  loginWithGoogle: (preferredAcademicLevel?: string) => Promise<AuthActionResult>;
   logoutStudent: () => Promise<void>;
   updateStudentProfile: (payload: ProfileUpdatePayload) => Promise<AuthActionResult>;
   refreshProfile: () => Promise<void>;
@@ -51,199 +73,219 @@ interface AuthContextValue {
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
 
+function mapFirebaseUser(firebaseUser: FirebaseUser): AuthUser {
+  return {
+    id: firebaseUser.uid,
+    uid: firebaseUser.uid,
+    email: firebaseUser.email,
+    displayName: firebaseUser.displayName,
+    emailVerified: firebaseUser.emailVerified,
+  };
+}
+
+function normalizeAcademicLevel(rawLevel?: string): string {
+  if (
+    rawLevel &&
+    (VALID_ACADEMIC_LEVELS as readonly string[]).includes(rawLevel)
+  ) {
+    return rawLevel;
+  }
+  return 'HSC (একাদশ-দ্বাদশ)';
+}
+
+function mapFirebaseAuthError(error: unknown): string {
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code: unknown }).code)
+      : '';
+
+  if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+    return 'Google লগইন পপআপটি বন্ধ করা হয়েছে। পুনরায় চেষ্টা করুন।';
+  }
+  if (code === 'auth/popup-blocked') {
+    return 'ব্রাউজার পপআপ ব্লক করেছে। অনুগ্রহ করে পপআপ অনুমতি দিয়ে আবার চেষ্টা করুন।';
+  }
+  if (code === 'auth/unauthorized-domain') {
+    return 'এই ডোমেইনটি Firebase Authentication-এ অনুমোদিত নয়।';
+  }
+  if (code === 'auth/network-request-failed') {
+    return 'নেটওয়ার্ক সংযোগ সমস্যা। ইন্টারনেট যাচাই করে পুনরায় চেষ্টা করুন।';
+  }
+  return error instanceof Error
+    ? error.message
+    : 'Firebase লগইন সম্পন্ন করা যায়নি।';
+}
+
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
   children,
 }) => {
-  const [session, setSession] = useState<Session | null>(null);
-  const [user, setUser] = useState<User | null>(null);
+  const [user, setUser] = useState<AuthUser | null>(null);
   const [profile, setProfile] = useState<StudentProfile | null>(null);
-  const [isLoading, setIsLoading] = useState<boolean>(isSupabaseConfigured);
+  const [isLoading, setIsLoading] = useState<boolean>(isFirebaseConfigured);
+  const [authReady, setAuthReady] = useState<boolean>(!isFirebaseConfigured);
 
-  const loadProfileForUser = useCallback(
-    async (authUser: User | null): Promise<UserRole | null> => {
-      if (!supabase || !authUser) {
+  const loadOrCreateProfileForUser = useCallback(
+    async (
+      firebaseUser: FirebaseUser | null,
+      preferredAcademicLevel?: string
+    ): Promise<UserRole | null> => {
+      if (!db || !firebaseUser) {
         setProfile(null);
         return null;
       }
 
-      const fallbackRole: UserRole =
-        authUser.app_metadata?.role === 'admin' ? 'admin' : 'student';
+      const normalizedEmail = (firebaseUser.email ?? '').trim().toLowerCase();
+      const isBootstrappedAdmin =
+        firebaseUser.emailVerified &&
+        normalizedEmail === BOOTSTRAPPED_ADMIN_EMAIL;
 
-      const applyFallbackProfile = (): UserRole => {
-        setProfile({
-          id: authUser.id,
-          fullName: String(authUser.user_metadata?.full_name ?? 'শিক্ষার্থী'),
-          email: authUser.email ?? '',
-          academicLevel: String(
-            authUser.user_metadata?.academic_level ?? 'HSC (একাদশ-দ্বাদশ)'
-          ),
-          institution: '',
-          phone: '',
-          role: fallbackRole,
-          updatedAt: authUser.updated_at ?? new Date().toISOString(),
-        });
-        return fallbackRole;
-      };
+      const userPath = `users/${firebaseUser.uid}`;
+      const userDocRef = doc(db, 'users', firebaseUser.uid);
 
       try {
-        const { data, error } = await supabase
-          .from('profiles')
-          .select(
-            'id, full_name, email, academic_level, institution, phone, role, updated_at'
-          )
-          .eq('id', authUser.id)
-          .maybeSingle();
+        const snap = await getDoc(userDocRef);
 
-        if (error || !data) {
-          return applyFallbackProfile();
+        if (snap.exists()) {
+          const data = snap.data();
+          const resolvedRole: UserRole =
+            data.role === 'admin' || isBootstrappedAdmin ? 'admin' : 'student';
+
+          setProfile({
+            id: firebaseUser.uid,
+            fullName: String(
+              data.fullName ?? firebaseUser.displayName ?? 'শিক্ষার্থী'
+            ),
+            email: String(data.email ?? firebaseUser.email ?? ''),
+            academicLevel: normalizeAcademicLevel(data.academicLevel),
+            institution: String(data.institution ?? ''),
+            phone: String(data.phone ?? ''),
+            role: resolvedRole,
+            updatedAt: toIsoTimestamp(data.updatedAt),
+          });
+          return resolvedRole;
         }
 
-        const resolvedRole: UserRole =
-          data.role === 'admin' ? 'admin' : 'student';
-        setProfile({
-          id: data.id,
-          fullName: data.full_name,
-          email: data.email || authUser.email || '',
-          academicLevel: data.academic_level,
-          institution: data.institution ?? '',
-          phone: data.phone ?? '',
+        let resolvedRole: UserRole = isBootstrappedAdmin ? 'admin' : 'student';
+        if (!isBootstrappedAdmin) {
+          try {
+            const adminDocSnap = await getDoc(
+              doc(db, 'admins', firebaseUser.uid)
+            );
+            if (adminDocSnap.exists()) {
+              resolvedRole = 'admin';
+            }
+          } catch {
+            resolvedRole = 'student';
+          }
+        }
+
+        const safeName = (firebaseUser.displayName ?? 'শিক্ষার্থী')
+          .trim()
+          .slice(0, 120) || 'শিক্ষার্থী';
+        const safeEmail = (firebaseUser.email ?? '').trim().slice(0, 160);
+        const safeLevel = normalizeAcademicLevel(preferredAcademicLevel);
+
+        await setDoc(userDocRef, {
+          uid: firebaseUser.uid,
+          fullName: safeName,
+          email: safeEmail,
+          academicLevel: safeLevel,
+          institution: '',
+          phone: '',
           role: resolvedRole,
-          updatedAt: data.updated_at,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
         });
+
+        setProfile({
+          id: firebaseUser.uid,
+          fullName: safeName,
+          email: safeEmail,
+          academicLevel: safeLevel,
+          institution: '',
+          phone: '',
+          role: resolvedRole,
+          updatedAt: new Date().toISOString(),
+        });
+
         return resolvedRole;
-      } catch {
-        return applyFallbackProfile();
+      } catch (error) {
+        handleFirestoreError(error, OperationType.WRITE, userPath);
       }
     },
     []
   );
 
   useEffect(() => {
-    if (!supabase) {
+    if (!auth) {
       setIsLoading(false);
+      setAuthReady(true);
       return;
     }
 
     let isMounted = true;
 
-    supabase.auth
-      .getSession()
-      .then(({ data }) => {
-        if (!isMounted) return;
-        setSession(data.session);
-        setUser(data.session?.user ?? null);
-        if (!data.session?.user) {
-          setProfile(null);
-        }
-      })
-      .catch(() => {
-        // Ignore initialization errors and release loading gate
-      })
-      .finally(() => {
-        if (isMounted) setIsLoading(false);
-      });
-
-    // Keep onAuthStateChange synchronous to avoid deadlocking Supabase's internal auth lock
-    const {
-      data: { subscription },
-    } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+    const unsubscribe = onAuthStateChanged(auth, (firebaseUser) => {
       if (!isMounted) return;
-      setSession(nextSession);
-      setUser(nextSession?.user ?? null);
-      if (!nextSession?.user) {
+
+      if (!firebaseUser) {
+        setUser(null);
         setProfile(null);
+        setAuthReady(true);
+        setIsLoading(false);
+        return;
       }
-      setIsLoading(false);
+
+      setUser(mapFirebaseUser(firebaseUser));
+      setAuthReady(true);
+
+      void loadOrCreateProfileForUser(firebaseUser)
+        .catch((err) => {
+          console.error('Failed loading user profile:', err);
+        })
+        .finally(() => {
+          if (isMounted) {
+            setIsLoading(false);
+          }
+        });
     });
 
     return () => {
       isMounted = false;
-      subscription.unsubscribe();
+      unsubscribe();
     };
-  }, []);
+  }, [loadOrCreateProfileForUser]);
 
-  useEffect(() => {
-    if (!supabase || !user) {
-      return;
-    }
-
-    let isActive = true;
-    loadProfileForUser(user).catch(() => {
-      if (!isActive) return;
-    });
-
-    return () => {
-      isActive = false;
-    };
-  }, [user, loadProfileForUser]);
-
-  const registerStudent = async (
-    payload: RegisterPayload
+  const loginWithGoogle = async (
+    preferredAcademicLevel?: string
   ): Promise<AuthActionResult> => {
-    if (!supabase) {
+    if (!auth) {
       return {
         success: false,
-        errorMessage:
-          'Supabase Auth কনফিগার করা হয়নি। পরিবেশ ভেরিয়েবল (VITE_SUPABASE_URL ও VITE_SUPABASE_ANON_KEY) যুক্ত করুন।',
+        errorMessage: 'Firebase Authentication কনফিগার করা হয়নি।',
       };
     }
 
-    const { data, error } = await supabase.auth.signUp({
-      email: payload.email.trim(),
-      password: payload.password,
-      options: {
-        data: {
-          full_name: payload.fullName.trim(),
-          academic_level: payload.academicLevel,
-        },
-      },
-    });
-
-    if (error) {
+    try {
+      const credential = await signInWithPopup(auth, googleProvider);
+      const mapped = mapFirebaseUser(credential.user);
+      setUser(mapped);
+      const resolvedRole = await loadOrCreateProfileForUser(
+        credential.user,
+        preferredAcademicLevel
+      );
+      return { success: true, role: resolvedRole };
+    } catch (error) {
       return {
         success: false,
-        errorMessage: error.message,
+        errorMessage: mapFirebaseAuthError(error),
       };
     }
-
-    const needsVerification = Boolean(data.user && !data.session);
-    return {
-      success: true,
-      requiresEmailVerification: needsVerification,
-    };
-  };
-
-  const loginStudent = async (
-    payload: LoginPayload
-  ): Promise<AuthActionResult> => {
-    if (!supabase) {
-      return {
-        success: false,
-        errorMessage:
-          'Supabase Auth কনফিগার করা হয়নি। পরিবেশ ভেরিয়েবল যুক্ত না করলে লগইন সম্ভব নয়।',
-      };
-    }
-
-    const { data, error } = await supabase.auth.signInWithPassword({
-      email: payload.email.trim(),
-      password: payload.password,
-    });
-
-    if (error) {
-      return {
-        success: false,
-        errorMessage: error.message,
-      };
-    }
-
-    const resolvedRole = await loadProfileForUser(data.user);
-    return { success: true, role: resolvedRole };
   };
 
   const logoutStudent = async (): Promise<void> => {
-    if (!supabase) return;
-    await supabase.auth.signOut();
-    setSession(null);
+    if (!auth) return;
+    await signOut(auth);
     setUser(null);
     setProfile(null);
   };
@@ -251,7 +293,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
   const updateStudentProfile = async (
     payload: ProfileUpdatePayload
   ): Promise<AuthActionResult> => {
-    if (!supabase || !user) {
+    if (!auth?.currentUser || !db || !user) {
       return {
         success: false,
         errorMessage: 'প্রোফাইল হালনাগাদ করতে অনুগ্রহ করে লগইন করুন।',
@@ -261,56 +303,67 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
     if (profile?.role === 'admin') {
       return {
         success: false,
-        errorMessage: 'প্রশাসক প্রোফাইল এই শিক্ষার্থী পোর্টাল থেকে পরিবর্তনযোগ্য নয়।',
+        errorMessage:
+          'প্রশাসক প্রোফাইল এই শিক্ষার্থী পোর্টাল থেকে পরিবর্তনযোগ্য নয়।',
       };
     }
 
-    // Update Auth metadata without touching role privileges
-    const { error: authError } = await supabase.auth.updateUser({
-      data: {
-        full_name: payload.fullName.trim(),
-        academic_level: payload.academicLevel,
-      },
-    });
-
-    if (authError) {
-      return { success: false, errorMessage: authError.message };
+    const cleanName = payload.fullName.trim().slice(0, 120);
+    if (!cleanName) {
+      return {
+        success: false,
+        errorMessage: 'অনুগ্রহ করে আপনার পূর্ণ নাম লিখুন।',
+      };
     }
 
-    const { error: dbError } = await supabase
-      .from('profiles')
-      .update({
-        full_name: payload.fullName.trim(),
-        academic_level: payload.academicLevel,
-        institution: payload.institution.trim(),
-        phone: payload.phone.trim(),
-        updated_at: new Date().toISOString(),
-      })
-      .eq('id', user.id);
+    const cleanLevel = normalizeAcademicLevel(payload.academicLevel);
+    const cleanInstitution = payload.institution.trim().slice(0, 160);
+    const cleanPhone = payload.phone.trim().slice(0, 30);
 
-    if (dbError) {
-      return { success: false, errorMessage: dbError.message };
+    try {
+      await updateFirebaseProfile(auth.currentUser, {
+        displayName: cleanName,
+      });
+
+      const userPath = `users/${user.uid}`;
+      try {
+        await updateDoc(doc(db, 'users', user.uid), {
+          fullName: cleanName,
+          academicLevel: cleanLevel,
+          institution: cleanInstitution,
+          phone: cleanPhone,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (dbErr) {
+        handleFirestoreError(dbErr, OperationType.UPDATE, userPath);
+      }
+
+      await loadOrCreateProfileForUser(auth.currentUser);
+      return { success: true };
+    } catch (err) {
+      return {
+        success: false,
+        errorMessage:
+          err instanceof Error ? err.message : 'প্রোফাইল আপডেট করা যায়নি।',
+      };
     }
-
-    await loadProfileForUser(user);
-    return { success: true };
   };
 
   const refreshProfile = async (): Promise<void> => {
-    await loadProfileForUser(user);
+    if (!auth?.currentUser) return;
+    await loadOrCreateProfileForUser(auth.currentUser);
   };
 
   return (
     <AuthContext.Provider
       value={{
-        isSupabaseConfigured,
+        isFirebaseConfigured,
         isLoading,
-        session,
+        authReady,
         user,
         profile,
         role: profile?.role ?? null,
-        registerStudent,
-        loginStudent,
+        loginWithGoogle,
         logoutStudent,
         updateStudentProfile,
         refreshProfile,

@@ -1,4 +1,24 @@
-import { supabase } from '../lib/supabaseClient';
+import {
+  addDoc,
+  collection,
+  doc,
+  getDoc,
+  getDocs,
+  limit,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+} from 'firebase/firestore';
+import {
+  auth,
+  db,
+  handleFirestoreError,
+  isPermissionDeniedError,
+  OperationType,
+  toIsoTimestamp,
+} from '../lib/firebaseClient';
 import { SubjectCode } from '../types/lms';
 import {
   CourseEnrollment,
@@ -12,44 +32,40 @@ export const studentProgressService = {
     records: LessonCompletionRecord[];
     errorMessage?: string;
   }> {
-    if (!supabase) {
-      return { records: [], errorMessage: 'Supabase কনফিগার করা হয়নি।' };
+    if (!db) {
+      return { records: [], errorMessage: 'Firebase কনফিগার করা হয়নি।' };
     }
 
+    const authUserId = auth?.currentUser?.uid ?? studentId;
+    if (!authUserId) {
+      return { records: [] };
+    }
+
+    const path = 'lessonProgress';
     try {
-      const { data: sessionData, error: sessionError } =
-        await supabase.auth.getSession();
-      const authUserId = sessionData.session?.user?.id ?? studentId;
-      if (sessionError || !authUserId) {
-        return { records: [] };
-      }
-
-      const { data, error } = await supabase
-        .from('lesson_progress')
-        .select('id, student_id, lesson_id, subject_id, completed, completed_at')
-        .eq('student_id', authUserId);
-
-      if (error) {
+      const q = query(
+        collection(db, path),
+        where('studentId', '==', authUserId),
+        limit(100)
+      );
+      const snapshot = await getDocs(q);
+      const records: LessonCompletionRecord[] = snapshot.docs.map((docSnap) => {
+        const row = docSnap.data();
         return {
-          records: [],
-          errorMessage:
-            error.code === '42501'
-              ? 'অনুমতি নেই: শুধুমাত্র নিজস্ব পাঠের অগ্রগতি দেখা যাবে।'
-              : error.message,
+          id: docSnap.id,
+          studentId: String(row.studentId ?? authUserId),
+          lessonId: String(row.lessonId ?? ''),
+          subjectId: row.subjectId as SubjectCode,
+          completed: Boolean(row.completed),
+          completedAt: toIsoTimestamp(row.completedAt),
         };
-      }
-
-      const records: LessonCompletionRecord[] = (data ?? []).map((row) => ({
-        id: row.id,
-        studentId: row.student_id,
-        lessonId: row.lesson_id,
-        subjectId: row.subject_id as SubjectCode,
-        completed: Boolean(row.completed),
-        completedAt: row.completed_at,
-      }));
+      });
 
       return { records };
     } catch (err) {
+      if (isPermissionDeniedError(err)) {
+        handleFirestoreError(err, OperationType.LIST, path);
+      }
       return {
         records: [],
         errorMessage:
@@ -61,61 +77,95 @@ export const studentProgressService = {
   },
 
   async fetchDashboardData(studentId: string): Promise<StudentDashboardData> {
-    if (!supabase) {
+    if (!db) {
       return { enrollments: [], lessonProgress: [], quizResults: [] };
     }
 
-    const { data: sessionData } = await supabase.auth.getSession();
-    const activeStudentId = sessionData.session?.user?.id ?? studentId;
+    const activeStudentId = auth?.currentUser?.uid ?? studentId;
     if (!activeStudentId) {
       return { enrollments: [], lessonProgress: [], quizResults: [] };
     }
 
-    const [enrollmentsRes, progressRes, quizRes] = await Promise.all([
-      supabase
-        .from('enrollments')
-        .select('id, student_id, subject_id, enrolled_at')
-        .eq('student_id', activeStudentId)
-        .order('enrolled_at', { ascending: false }),
-      supabase
-        .from('lesson_progress')
-        .select('id, student_id, lesson_id, subject_id, completed, completed_at')
-        .eq('student_id', activeStudentId),
-      supabase
-        .from('quiz_results')
-        .select('id, student_id, lesson_id, lesson_title, subject_id, score, total_questions, submitted_at')
-        .eq('student_id', activeStudentId)
-        .order('submitted_at', { ascending: false }),
+    const [enrollmentsSnap, progressSnap, quizzesSnap] = await Promise.all([
+      getDocs(
+        query(
+          collection(db, 'enrollments'),
+          where('studentId', '==', activeStudentId),
+          limit(20)
+        )
+      ).catch((err) => {
+        if (isPermissionDeniedError(err)) {
+          handleFirestoreError(err, OperationType.LIST, 'enrollments');
+        }
+        throw err;
+      }),
+      getDocs(
+        query(
+          collection(db, 'lessonProgress'),
+          where('studentId', '==', activeStudentId),
+          limit(100)
+        )
+      ).catch((err) => {
+        if (isPermissionDeniedError(err)) {
+          handleFirestoreError(err, OperationType.LIST, 'lessonProgress');
+        }
+        throw err;
+      }),
+      getDocs(
+        query(
+          collection(db, 'quizResults'),
+          where('studentId', '==', activeStudentId),
+          limit(100)
+        )
+      ).catch((err) => {
+        if (isPermissionDeniedError(err)) {
+          handleFirestoreError(err, OperationType.LIST, 'quizResults');
+        }
+        throw err;
+      }),
     ]);
 
-    const enrollments: CourseEnrollment[] = (enrollmentsRes.data ?? []).map((row) => ({
-      id: row.id,
-      studentId: row.student_id,
-      subjectId: row.subject_id as SubjectCode,
-      enrolledAt: row.enrolled_at,
-    }));
-
-    const lessonProgress: LessonCompletionRecord[] = (progressRes.data ?? []).map(
-      (row) => ({
-        id: row.id,
-        studentId: row.student_id,
-        lessonId: row.lesson_id,
-        subjectId: row.subject_id as SubjectCode,
-        completed: Boolean(row.completed),
-        completedAt: row.completed_at,
+    const enrollments: CourseEnrollment[] = enrollmentsSnap.docs
+      .map((docSnap) => {
+        const row = docSnap.data();
+        return {
+          id: docSnap.id,
+          studentId: String(row.studentId ?? activeStudentId),
+          subjectId: row.subjectId as SubjectCode,
+          enrolledAt: toIsoTimestamp(row.enrolledAt),
+        };
       })
+      .sort((a, b) => b.enrolledAt.localeCompare(a.enrolledAt));
+
+    const lessonProgress: LessonCompletionRecord[] = progressSnap.docs.map(
+      (docSnap) => {
+        const row = docSnap.data();
+        return {
+          id: docSnap.id,
+          studentId: String(row.studentId ?? activeStudentId),
+          lessonId: String(row.lessonId ?? ''),
+          subjectId: row.subjectId as SubjectCode,
+          completed: Boolean(row.completed),
+          completedAt: toIsoTimestamp(row.completedAt),
+        };
+      }
     );
 
-    const quizResults: QuizResultRecord[] = (quizRes.data ?? []).map((row) => ({
-      id: row.id,
-      studentId: row.student_id,
-      lessonId: row.lesson_id,
-      lessonTitle: row.lesson_title,
-      subjectId: row.subject_id as SubjectCode,
-      score: row.score,
-      totalQuestions: row.total_questions,
-      submittedAt: row.submitted_at,
-    }));
+    const quizResults: QuizResultRecord[] = quizzesSnap.docs
+      .map((docSnap) => {
+        const row = docSnap.data();
+        return {
+          id: docSnap.id,
+          studentId: String(row.studentId ?? activeStudentId),
+          lessonId: String(row.lessonId ?? ''),
+          lessonTitle: String(row.lessonTitle ?? ''),
+          subjectId: row.subjectId as SubjectCode,
+          score: Number(row.score ?? 0),
+          totalQuestions: Number(row.totalQuestions ?? 1),
+          submittedAt: toIsoTimestamp(row.submittedAt),
+        };
+      })
+      .sort((a, b) => b.submittedAt.localeCompare(a.submittedAt));
 
     return { enrollments, lessonProgress, quizResults };
   },
@@ -124,33 +174,44 @@ export const studentProgressService = {
     studentId: string,
     subjectId: SubjectCode
   ): Promise<{ success: boolean; errorMessage?: string }> {
-    if (!supabase) {
-      return { success: false, errorMessage: 'Supabase কনফিগার করা হয়নি।' };
+    if (!db) {
+      return { success: false, errorMessage: 'Firebase কনফিগার করা হয়নি।' };
     }
 
-    const { data: sessionData, error: sessionError } =
-      await supabase.auth.getSession();
-    const authUserId = sessionData.session?.user?.id;
-    if (sessionError || !authUserId || authUserId !== studentId) {
+    const authUserId = auth?.currentUser?.uid;
+    if (!authUserId || authUserId !== studentId) {
       return {
         success: false,
         errorMessage: 'কোর্সে এনরোল করতে অনুগ্রহ করে লগইন করুন।',
       };
     }
 
-    const { error } = await supabase.from('enrollments').upsert(
-      {
-        student_id: authUserId,
-        subject_id: subjectId,
-        enrolled_at: new Date().toISOString(),
-      },
-      { onConflict: 'student_id,subject_id' }
-    );
+    const enrollmentId = `${authUserId}_${subjectId}`;
+    const docPath = `enrollments/${enrollmentId}`;
+    const docRef = doc(db, 'enrollments', enrollmentId);
 
-    if (error) {
-      return { success: false, errorMessage: error.message };
+    try {
+      const existing = await getDoc(docRef);
+      if (existing.exists()) {
+        return { success: true };
+      }
+
+      await setDoc(docRef, {
+        studentId: authUserId,
+        subjectId,
+        enrolledAt: serverTimestamp(),
+      });
+      return { success: true };
+    } catch (err) {
+      if (isPermissionDeniedError(err)) {
+        handleFirestoreError(err, OperationType.CREATE, docPath);
+      }
+      return {
+        success: false,
+        errorMessage:
+          err instanceof Error ? err.message : 'কোর্সে এনরোল করা যায়নি।',
+      };
     }
-    return { success: true };
   },
 
   async setLessonCompletion(
@@ -163,60 +224,55 @@ export const studentProgressService = {
     record?: LessonCompletionRecord;
     errorMessage?: string;
   }> {
-    if (!supabase) {
-      return { success: false, errorMessage: 'Supabase কনফিগার করা হয়নি।' };
+    if (!db) {
+      return { success: false, errorMessage: 'Firebase কনফিগার করা হয়নি।' };
     }
 
+    const authUserId = auth?.currentUser?.uid;
+    if (!authUserId || authUserId !== studentId) {
+      return {
+        success: false,
+        errorMessage:
+          'পাঠের অগ্রগতি সংরক্ষণ করতে শিক্ষার্থী অ্যাকাউন্টে লগইন করুন।',
+      };
+    }
+
+    const progressId = `${authUserId}_${lessonId}`;
+    const docPath = `lessonProgress/${progressId}`;
+    const docRef = doc(db, 'lessonProgress', progressId);
+
     try {
-      const { data: sessionData, error: sessionError } =
-        await supabase.auth.getSession();
-      const authUserId = sessionData.session?.user?.id;
-      if (sessionError || !authUserId || authUserId !== studentId) {
-        return {
-          success: false,
-          errorMessage: 'পাঠের অগ্রগতি সংরক্ষণ করতে শিক্ষার্থী অ্যাকাউন্টে লগইন করুন।',
-        };
-      }
-
-      const { data, error } = await supabase
-        .from('lesson_progress')
-        .upsert(
-          {
-            student_id: authUserId,
-            lesson_id: lessonId,
-            subject_id: subjectId,
-            completed,
-            completed_at: new Date().toISOString(),
-          },
-          { onConflict: 'student_id,lesson_id' }
-        )
-        .select('id, student_id, lesson_id, subject_id, completed, completed_at')
-        .single();
-
-      if (error) {
-        return {
-          success: false,
-          errorMessage:
-            error.code === '42501'
-              ? 'অনুমতি নেই: আপনি শুধুমাত্র নিজস্ব পাঠের অগ্রগতি হালনাগাদ করতে পারবেন।'
-              : error.message,
-        };
+      const existing = await getDoc(docRef);
+      if (!existing.exists()) {
+        await setDoc(docRef, {
+          studentId: authUserId,
+          lessonId: lessonId.slice(0, 64),
+          subjectId,
+          completed,
+          completedAt: serverTimestamp(),
+        });
+      } else {
+        await updateDoc(docRef, {
+          completed,
+          completedAt: serverTimestamp(),
+        });
       }
 
       return {
         success: true,
-        record: data
-          ? {
-              id: data.id,
-              studentId: data.student_id,
-              lessonId: data.lesson_id,
-              subjectId: data.subject_id as SubjectCode,
-              completed: Boolean(data.completed),
-              completedAt: data.completed_at,
-            }
-          : undefined,
+        record: {
+          id: progressId,
+          studentId: authUserId,
+          lessonId,
+          subjectId,
+          completed,
+          completedAt: new Date().toISOString(),
+        },
       };
     } catch (err) {
+      if (isPermissionDeniedError(err)) {
+        handleFirestoreError(err, OperationType.WRITE, docPath);
+      }
       return {
         success: false,
         errorMessage:
@@ -237,23 +293,43 @@ export const studentProgressService = {
       totalQuestions: number;
     }
   ): Promise<{ success: boolean; errorMessage?: string }> {
-    if (!supabase) {
-      return { success: false, errorMessage: 'Supabase কনফিগার করা হয়নি।' };
+    if (!db) {
+      return { success: false, errorMessage: 'Firebase কনফিগার করা হয়নি।' };
     }
 
-    const { error } = await supabase.from('quiz_results').insert({
-      student_id: studentId,
-      lesson_id: payload.lessonId,
-      lesson_title: payload.lessonTitle,
-      subject_id: payload.subjectId,
-      score: payload.score,
-      total_questions: payload.totalQuestions,
-      submitted_at: new Date().toISOString(),
-    });
-
-    if (error) {
-      return { success: false, errorMessage: error.message };
+    const authUserId = auth?.currentUser?.uid;
+    if (!authUserId || authUserId !== studentId) {
+      return {
+        success: false,
+        errorMessage: 'ফলাফল সংরক্ষণ করতে শিক্ষার্থী অ্যাকাউন্টে লগইন করুন।',
+      };
     }
-    return { success: true };
+
+    const safeTotal = Math.max(1, Math.min(100, Math.round(payload.totalQuestions)));
+    const safeScore = Math.max(0, Math.min(safeTotal, Math.round(payload.score)));
+    const safeTitle = payload.lessonTitle.trim().slice(0, 200) || payload.lessonId;
+
+    const path = 'quizResults';
+    try {
+      await addDoc(collection(db, path), {
+        studentId: authUserId,
+        lessonId: payload.lessonId.slice(0, 64),
+        lessonTitle: safeTitle,
+        subjectId: payload.subjectId,
+        score: safeScore,
+        totalQuestions: safeTotal,
+        submittedAt: serverTimestamp(),
+      });
+      return { success: true };
+    } catch (err) {
+      if (isPermissionDeniedError(err)) {
+        handleFirestoreError(err, OperationType.CREATE, path);
+      }
+      return {
+        success: false,
+        errorMessage:
+          err instanceof Error ? err.message : 'ফলাফল সংরক্ষণ করা যায়নি।',
+      };
+    }
   },
 };

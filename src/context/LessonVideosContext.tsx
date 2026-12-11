@@ -5,7 +5,7 @@ import React, {
   useEffect,
   useState,
 } from 'react';
-import { isSupabaseConfigured } from '../lib/supabaseClient';
+import { isFirebaseConfigured } from '../lib/firebaseClient';
 import {
   lessonVideoService,
   MutateLessonVideoResult,
@@ -43,12 +43,12 @@ export const LessonVideosProvider: React.FC<{ children: React.ReactNode }> = ({
   const [updatedAtByLessonId, setUpdatedAtByLessonId] = useState<
     Record<string, string>
   >({});
-  const [isLoading, setIsLoading] = useState<boolean>(isSupabaseConfigured);
+  const [isLoading, setIsLoading] = useState<boolean>(isFirebaseConfigured);
   const [schemaMissing, setSchemaMissing] = useState<boolean>(false);
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const refreshLessonVideos = useCallback(async () => {
-    if (!isSupabaseConfigured) {
+    if (!isFirebaseConfigured) {
       setIsLoading(false);
       return;
     }

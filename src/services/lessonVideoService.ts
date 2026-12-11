@@ -1,4 +1,23 @@
-import { supabase } from '../lib/supabaseClient';
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  limit,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+} from 'firebase/firestore';
+import {
+  auth,
+  db,
+  handleFirestoreError,
+  isPermissionDeniedError,
+  OperationType,
+  toIsoTimestamp,
+} from '../lib/firebaseClient';
 import { SubjectCode } from '../types/lms';
 import { parseVideoUrl } from '../utils/videoUrl';
 
@@ -21,54 +40,55 @@ export interface MutateLessonVideoResult {
   errorMessage?: string;
 }
 
-function mapSupabaseVideoError(code?: string, message?: string): string {
-  if (code === 'PGRST205' || message?.includes('lesson_videos')) {
-    return 'Supabase-এ lesson_videos টেবিল এখনো তৈরি করা হয়নি। অনুগ্রহ করে SQL Editor-এ supabase/admin_video_migration.sql রান করুন।';
-  }
-  if (code === '42501') {
+function mapFirebaseVideoError(error: unknown): string {
+  if (isPermissionDeniedError(error)) {
     return 'অনুমতি নেই: শুধুমাত্র যাচাইকৃত Admin অ্যাকাউন্ট ভিডিও URL যোগ, পরিবর্তন বা মুছতে পারবে।';
   }
-  return message || 'Supabase ডাটাবেসের সাথে সংযোগে সমস্যা হয়েছে।';
+  return error instanceof Error
+    ? error.message
+    : 'Cloud Firestore ডাটাবেসের সাথে সংযোগে সমস্যা হয়েছে।';
 }
 
 export const lessonVideoService = {
   async fetchAllLessonVideos(): Promise<FetchLessonVideosResult> {
-    if (!supabase) {
+    if (!db) {
       return {
         videosByLessonId: {},
         updatedAtByLessonId: {},
-        errorMessage: 'Supabase কনফিগার করা হয়নি।',
+        errorMessage: 'Firebase কনফিগার করা হয়নি।',
       };
     }
 
-    const { data, error } = await supabase
-      .from('lesson_videos')
-      .select('lesson_id, subject_id, video_url, updated_at');
+    const path = 'lessonVideos';
+    try {
+      const snapshot = await getDocs(query(collection(db, path), limit(100)));
+      const videosByLessonId: Record<string, string | null> = {};
+      const updatedAtByLessonId: Record<string, string> = {};
 
-    if (error) {
-      const schemaMissing = error.code === 'PGRST205';
-      return {
-        videosByLessonId: {},
-        updatedAtByLessonId: {},
-        schemaMissing,
-        errorMessage: mapSupabaseVideoError(error.code, error.message),
-      };
-    }
-
-    const videosByLessonId: Record<string, string | null> = {};
-    const updatedAtByLessonId: Record<string, string> = {};
-
-    for (const row of data ?? []) {
-      videosByLessonId[row.lesson_id] = row.video_url ?? null;
-      if (row.updated_at) {
-        updatedAtByLessonId[row.lesson_id] = row.updated_at;
+      for (const docSnap of snapshot.docs) {
+        const row = docSnap.data();
+        const lessonId = String(row.lessonId ?? docSnap.id);
+        videosByLessonId[lessonId] =
+          typeof row.videoUrl === 'string' ? row.videoUrl : null;
+        if (row.updatedAt) {
+          updatedAtByLessonId[lessonId] = toIsoTimestamp(row.updatedAt);
+        }
       }
-    }
 
-    return {
-      videosByLessonId,
-      updatedAtByLessonId,
-    };
+      return {
+        videosByLessonId,
+        updatedAtByLessonId,
+      };
+    } catch (error) {
+      if (isPermissionDeniedError(error)) {
+        handleFirestoreError(error, OperationType.LIST, path);
+      }
+      return {
+        videosByLessonId: {},
+        updatedAtByLessonId: {},
+        errorMessage: mapFirebaseVideoError(error),
+      };
+    }
   },
 
   async saveLessonVideo(params: {
@@ -77,10 +97,18 @@ export const lessonVideoService = {
     rawUrl: string;
     adminUserId: string;
   }): Promise<MutateLessonVideoResult> {
-    if (!supabase) {
+    if (!db) {
       return {
         success: false,
-        errorMessage: 'Supabase কনফিগার করা হয়নি।',
+        errorMessage: 'Firebase কনফিগার করা হয়নি।',
+      };
+    }
+
+    const authUid = auth?.currentUser?.uid;
+    if (!authUid || authUid !== params.adminUserId) {
+      return {
+        success: false,
+        errorMessage: 'অনুগ্রহ করে যাচাইকৃত Admin অ্যাকাউন্ট দিয়ে পুনরায় লগইন করুন।',
       };
     }
 
@@ -90,7 +118,8 @@ export const lessonVideoService = {
     if (parsed.status === 'missing') {
       return {
         success: false,
-        errorMessage: 'অনুগ্রহ করে একটি বৈধ ভিডিও URL লিখুন অথবা ভিডিও সরাতে "মুছে ফেলুন" ব্যবহার করুন।',
+        errorMessage:
+          'অনুগ্রহ করে একটি বৈধ ভিডিও URL লিখুন অথবা ভিডিও সরাতে "মুছে ফেলুন" ব্যবহার করুন।',
       };
     }
 
@@ -101,47 +130,67 @@ export const lessonVideoService = {
       };
     }
 
-    const { error } = await supabase.from('lesson_videos').upsert(
-      {
-        lesson_id: params.lessonId,
-        subject_id: params.subjectId,
-        video_url: trimmed,
-        updated_by: params.adminUserId,
-        updated_at: new Date().toISOString(),
-      },
-      { onConflict: 'lesson_id' }
-    );
-
-    if (error) {
+    if (!trimmed.startsWith('https://') || trimmed.length > 500 || trimmed.length < 10) {
       return {
         success: false,
-        errorMessage: mapSupabaseVideoError(error.code, error.message),
+        errorMessage: 'ভিডিও URL অবশ্যই https:// দিয়ে শুরু হতে হবে এবং ৫০০ অক্ষরের মধ্যে হতে হবে।',
       };
     }
 
-    return { success: true };
+    const docPath = `lessonVideos/${params.lessonId}`;
+    const docRef = doc(db, 'lessonVideos', params.lessonId);
+
+    try {
+      const existing = await getDoc(docRef);
+      if (!existing.exists()) {
+        await setDoc(docRef, {
+          lessonId: params.lessonId.slice(0, 64),
+          subjectId: params.subjectId,
+          videoUrl: trimmed,
+          updatedBy: authUid,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await updateDoc(docRef, {
+          subjectId: params.subjectId,
+          videoUrl: trimmed,
+          updatedBy: authUid,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      return { success: true };
+    } catch (error) {
+      if (isPermissionDeniedError(error)) {
+        handleFirestoreError(error, OperationType.WRITE, docPath);
+      }
+      return {
+        success: false,
+        errorMessage: mapFirebaseVideoError(error),
+      };
+    }
   },
 
   async removeLessonVideo(lessonId: string): Promise<MutateLessonVideoResult> {
-    if (!supabase) {
+    if (!db) {
       return {
         success: false,
-        errorMessage: 'Supabase কনফিগার করা হয়নি।',
+        errorMessage: 'Firebase কনফিগার করা হয়নি।',
       };
     }
 
-    const { error } = await supabase
-      .from('lesson_videos')
-      .delete()
-      .eq('lesson_id', lessonId);
-
-    if (error) {
+    const docPath = `lessonVideos/${lessonId}`;
+    try {
+      await deleteDoc(doc(db, 'lessonVideos', lessonId));
+      return { success: true };
+    } catch (error) {
+      if (isPermissionDeniedError(error)) {
+        handleFirestoreError(error, OperationType.DELETE, docPath);
+      }
       return {
         success: false,
-        errorMessage: mapSupabaseVideoError(error.code, error.message),
+        errorMessage: mapFirebaseVideoError(error),
       };
     }
-
-    return { success: true };
   },
 };

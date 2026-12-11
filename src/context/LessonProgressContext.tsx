@@ -6,7 +6,7 @@ import React, {
   useMemo,
   useState,
 } from 'react';
-import { isSupabaseConfigured } from '../lib/supabaseClient';
+import { isFirebaseConfigured } from '../lib/firebaseClient';
 import { studentProgressService } from '../services/studentProgressService';
 import { SubjectCode } from '../types/lms';
 import { LessonCompletionRecord } from '../types/student';
@@ -53,11 +53,11 @@ export const LessonProgressProvider: React.FC<{ children: React.ReactNode }> = (
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const isStudentAuthenticated = Boolean(
-    isSupabaseConfigured && user && role !== 'admin'
+    isFirebaseConfigured && user && role !== 'admin'
   );
 
   const refreshProgress = useCallback(async () => {
-    if (!isSupabaseConfigured || !user || role === 'admin') {
+    if (!isFirebaseConfigured || !user || role === 'admin') {
       setProgressRecords([]);
       setErrorMessage(null);
       setIsLoading(false);

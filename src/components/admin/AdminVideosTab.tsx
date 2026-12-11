@@ -128,7 +128,7 @@ export const AdminVideosTab: React.FC<AdminVideosTabProps> = ({
         ...prev,
         [lesson.id]: {
           type: 'success',
-          message: 'ভিডিও URL Supabase ডাটাবেসে সফলভাবে সংরক্ষিত হয়েছে।',
+          message: 'ভিডিও URL Cloud Firestore ডাটাবেসে সফলভাবে সংরক্ষিত হয়েছে।',
         },
       }));
     } else {
@@ -182,14 +182,9 @@ export const AdminVideosTab: React.FC<AdminVideosTabProps> = ({
         >
           <Database className="w-5 h-5 text-amber-700 mt-0.5 shrink-0" />
           <div className="space-y-1 text-xs sm:text-sm">
-            <p className="font-bold">
-              {schemaMissing
-                ? 'Supabase-এ lesson_videos টেবিল মাইগ্রেশন প্রয়োজন'
-                : 'ডাটাবেস লোড ত্রুটি'}
-            </p>
+            <p className="font-bold">ডাটাবেস লোড ত্রুটি</p>
             <p className="leading-relaxed">
-              {loadError ??
-                'Supabase Dashboard -> SQL Editor-এ supabase/admin_video_migration.sql রান করুন।'}
+              {loadError ?? 'Cloud Firestore সংযোগ ও firestore.rules যাচাই করুন।'}
             </p>
           </div>
         </div>

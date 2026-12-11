@@ -76,7 +76,7 @@ const ADMIN_NAV_ITEMS: NavItemConfig[] = [
   {
     id: 'system',
     label: 'ডাটাবেস ও নিরাপত্তা',
-    description: 'Supabase টেবিল স্ট্যাটাস, RLS ও SQL মাইগ্রেশন',
+    description: 'Cloud Firestore কালেকশন স্ট্যাটাস ও নিরাপত্তা রুলস',
     icon: Database,
   },
 ];
@@ -328,10 +328,10 @@ export const AdminPanelPage: React.FC<AdminPanelPageProps> = ({
                   <AlertTriangle className="w-5 h-5 text-amber-700 mt-0.5 shrink-0" />
                   <div className="text-xs sm:text-sm space-y-0.5">
                     <p className="font-bold">
-                      শিক্ষার্থী তালিকা, এনরোলমেন্ট ও কুইজ বিশ্লেষণ দেখার জন্য SQL মাইগ্রেশন প্রয়োজন
+                      Firestore ডেটা অ্যাক্সেসে সমন্বয় প্রয়োজন
                     </p>
                     <p className="text-amber-900">
-                      Supabase SQL Editor-এ <code className="font-[var(--font-mono)]">supabase/admin_panel_migration.sql</code> রান করলে সকল অ্যানালিটিক্স সক্রিয় হবে। ভিডিও ম্যানেজমেন্ট ও পাঠ্যক্রম এখন থেকেই সচল রয়েছে।
+                      <code className="font-[var(--font-mono)]">firestore.rules</code> ডিপ্লয় এবং অ্যাডমিন ইমেইল যাচাই নিশ্চিত করুন।
                     </p>
                   </div>
                 </div>
@@ -341,7 +341,7 @@ export const AdminPanelPage: React.FC<AdminPanelPageProps> = ({
                   onClick={() => handleSelectSection('system')}
                   className="min-h-[40px] px-4 py-2 text-xs font-semibold text-white bg-[#0B1F3A] hover:bg-[#13315C] rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
                 >
-                  SQL নির্দেশনা দেখুন
+                  ডাটাবেস অবস্থা দেখুন
                 </button>
               </div>
             )}

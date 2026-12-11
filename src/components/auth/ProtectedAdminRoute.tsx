@@ -1,7 +1,7 @@
 import React from 'react';
 import { Lock, ShieldAlert } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
-import { SupabaseSetupNotice } from './SupabaseSetupNotice';
+import { FirebaseSetupNotice } from './FirebaseSetupNotice';
 
 interface ProtectedAdminRouteProps {
   children: React.ReactNode;
@@ -16,7 +16,7 @@ export const ProtectedAdminRoute: React.FC<ProtectedAdminRouteProps> = ({
   onGoToStudentDashboard,
   onGoHome,
 }) => {
-  const { isSupabaseConfigured, isLoading, user, role } = useAuth();
+  const { isFirebaseConfigured, isLoading, user, role } = useAuth();
 
   if (isLoading) {
     return (
@@ -30,7 +30,7 @@ export const ProtectedAdminRoute: React.FC<ProtectedAdminRouteProps> = ({
     );
   }
 
-  if (!isSupabaseConfigured) {
+  if (!isFirebaseConfigured) {
     return (
       <div className="max-w-[900px] mx-auto px-4 sm:px-6 lg:px-8 py-12 space-y-6">
         <div className="bg-white rounded-xl border border-slate-200 p-6 sm:p-8 space-y-5">
@@ -43,12 +43,12 @@ export const ProtectedAdminRoute: React.FC<ProtectedAdminRouteProps> = ({
                 সুরক্ষিত অ্যাডমিন প্যানেল (Protected Admin Route)
               </h1>
               <p className="text-xs sm:text-sm text-slate-600">
-                ভিডিও ম্যানেজমেন্টে প্রবেশের জন্য বৈধ Supabase Authentication প্রয়োজন।
+                অ্যাডমিন প্যানেলে প্রবেশের জন্য বৈধ Firebase Authentication প্রয়োজন।
               </p>
             </div>
           </div>
 
-          <SupabaseSetupNotice />
+          <FirebaseSetupNotice />
 
           <div className="flex flex-wrap items-center gap-3 pt-2">
             <button
@@ -75,7 +75,7 @@ export const ProtectedAdminRoute: React.FC<ProtectedAdminRouteProps> = ({
             অ্যাডমিন লগইন প্রয়োজন
           </h1>
           <p className="text-sm text-slate-600 max-w-md mx-auto leading-relaxed">
-            লেসনের ভিডিও URL যোগ বা পরিবর্তন করতে আপনার যাচাইকৃত Admin অ্যাকাউন্ট দিয়ে লগইন করুন।
+            অ্যাডমিন প্যানেল ও লেসন ভিডিও ম্যানেজমেন্ট ব্যবহার করতে আপনার যাচাইকৃত Admin অ্যাকাউন্ট দিয়ে লগইন করুন।
           </p>
           <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
             <button
@@ -110,7 +110,7 @@ export const ProtectedAdminRoute: React.FC<ProtectedAdminRouteProps> = ({
             অ্যাক্সেস অনুমোদিত নয় (Admin Only)
           </h1>
           <p className="text-sm text-slate-600 max-w-md mx-auto leading-relaxed">
-            শিক্ষার্থী অ্যাকাউন্ট থেকে শুধুমাত্র ভিডিও দেখা যাবে; লেসনের ভিডিও URL পরিবর্তন করার অনুমতি শুধুমাত্র যাচাইকৃত <span className="font-semibold text-[#0B1F3A]">Admin</span> অ্যাকাউন্টের জন্য সংরক্ষিত।
+            শিক্ষার্থী অ্যাকাউন্ট থেকে শুধুমাত্র ভিডিও দেখা যাবে; লেসনের ভিডিও URL ও অ্যাডমিন প্যানেল পরিচালনার অনুমতি শুধুমাত্র যাচাইকৃত <span className="font-semibold text-[#0B1F3A]">Admin</span> অ্যাকাউন্টের জন্য সংরক্ষিত।
           </p>
           <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
             <button

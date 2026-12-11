@@ -101,9 +101,8 @@ export const AdminStudentsTab: React.FC<AdminStudentsTabProps> = ({
               শিক্ষার্থী তালিকা ও অগ্রগতি দেখার জন্য Admin Read RLS Policy প্রয়োজন
             </p>
             <p className="leading-relaxed">
-              বর্তমান ডাটাবেসে শুধুমাত্র শিক্ষার্থীরা নিজের ডেটা দেখতে পারেন। অ্যাডমিন হিসেবে সকল শিক্ষার্থীর তালিকা, এনরোলমেন্ট ও অগ্রগতি দেখতে{' '}
-              <span className="font-semibold">ডাটাবেস ও নিরাপত্তা</span> ট্যাব থেকে{' '}
-              <code className="font-[var(--font-mono)]">supabase/admin_panel_migration.sql</code> রান করুন।
+              বর্তমান Firestore Security Rules-এ অ্যাডমিন রিড অনুমতি যাচাই করুন এবং{' '}
+              <span className="font-semibold">ডাটাবেস ও নিরাপত্তা</span> ট্যাব থেকে কালেকশন অবস্থা দেখুন।
             </p>
           </div>
         </div>

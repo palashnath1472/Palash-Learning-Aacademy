@@ -1,7 +1,7 @@
 import React from 'react';
 import { Lock, ShieldOff } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
-import { SupabaseSetupNotice } from './SupabaseSetupNotice';
+import { FirebaseSetupNotice } from './FirebaseSetupNotice';
 
 interface ProtectedStudentRouteProps {
   children: React.ReactNode;
@@ -14,7 +14,7 @@ export const ProtectedStudentRoute: React.FC<ProtectedStudentRouteProps> = ({
   onGoToLogin,
   onGoHome,
 }) => {
-  const { isSupabaseConfigured, isLoading, user, role, logoutStudent } = useAuth();
+  const { isFirebaseConfigured, isLoading, user, role, logoutStudent } = useAuth();
 
   if (isLoading) {
     return (
@@ -28,7 +28,7 @@ export const ProtectedStudentRoute: React.FC<ProtectedStudentRouteProps> = ({
     );
   }
 
-  if (!isSupabaseConfigured) {
+  if (!isFirebaseConfigured) {
     return (
       <div className="max-w-[900px] mx-auto px-4 sm:px-6 lg:px-8 py-12 space-y-6">
         <div className="bg-white rounded-xl border border-slate-200 p-6 sm:p-8 space-y-5">
@@ -41,12 +41,12 @@ export const ProtectedStudentRoute: React.FC<ProtectedStudentRouteProps> = ({
                 সুরক্ষিত শিক্ষার্থী ড্যাশবোর্ড (Protected Student Route)
               </h1>
               <p className="text-xs sm:text-sm text-slate-600">
-                ড্যাশবোর্ডে প্রবেশের জন্য বৈধ Supabase Authentication সেশন প্রয়োজন।
+                ড্যাশবোর্ডে প্রবেশের জন্য বৈধ Firebase Authentication সেশন প্রয়োজন।
               </p>
             </div>
           </div>
 
-          <SupabaseSetupNotice />
+          <FirebaseSetupNotice />
 
           <div className="flex flex-wrap items-center gap-3 pt-2">
             <button
@@ -54,7 +54,7 @@ export const ProtectedStudentRoute: React.FC<ProtectedStudentRouteProps> = ({
               onClick={onGoToLogin}
               className="min-h-[42px] px-5 py-2 text-xs sm:text-sm font-semibold text-white bg-[#0B1F3A] hover:bg-[#13315C] rounded-lg transition-colors cursor-pointer"
             >
-              লগইন / রেজিস্ট্রেশন পেজ দেখুন
+              লগইন পেজ দেখুন
             </button>
             <button
               type="button"
@@ -88,7 +88,7 @@ export const ProtectedStudentRoute: React.FC<ProtectedStudentRouteProps> = ({
               onClick={onGoToLogin}
               className="min-h-[44px] px-6 py-2.5 text-sm font-semibold text-white bg-[#0B1F3A] hover:bg-[#13315C] rounded-lg transition-colors cursor-pointer"
             >
-              শিক্ষার্থী লগইন / রেজিস্ট্রেশন
+              শিক্ষার্থী লগইন
             </button>
             <button
               type="button"

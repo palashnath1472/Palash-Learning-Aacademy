@@ -1,4 +1,19 @@
-import { isSupabaseConfigured, supabase } from '../lib/supabaseClient';
+import {
+  collection,
+  getCountFromServer,
+  getDocs,
+  limit,
+  query,
+  where,
+} from 'firebase/firestore';
+import {
+  db,
+  handleFirestoreError,
+  isFirebaseConfigured,
+  isPermissionDeniedError,
+  OperationType,
+  toIsoTimestamp,
+} from '../lib/firebaseClient';
 import { SubjectCode } from '../types/lms';
 import {
   CourseEnrollment,
@@ -28,110 +43,103 @@ export interface TableDiagnosticStatus {
 export const adminService = {
   async fetchAdminSnapshot(): Promise<AdminDashboardSnapshot> {
     const fetchedAt = new Date().toISOString();
-    if (!isSupabaseConfigured || !supabase) {
+    if (!isFirebaseConfigured || !db) {
       return {
         students: [],
         enrollments: [],
         lessonProgress: [],
         quizResults: [],
         readPolicyWarning: false,
-        errorMessage: 'Supabase কনফিগার করা হয়নি।',
+        errorMessage: 'Firebase কনফিগার করা হয়নি।',
         fetchedAt,
       };
     }
 
     try {
-      const [profilesRes, enrollmentsRes, progressRes, quizzesRes] =
+      const [usersSnap, enrollmentsSnap, progressSnap, quizzesSnap] =
         await Promise.all([
-          supabase
-            .from('profiles')
-            .select(
-              'id, full_name, email, academic_level, institution, phone, role, updated_at'
+          getDocs(
+            query(
+              collection(db, 'users'),
+              where('role', '==', 'student'),
+              limit(250)
             )
-            .eq('role', 'student')
-            .order('updated_at', { ascending: false }),
-          supabase
-            .from('enrollments')
-            .select('id, student_id, subject_id, enrolled_at')
-            .order('enrolled_at', { ascending: false }),
-          supabase
-            .from('lesson_progress')
-            .select('id, student_id, lesson_id, subject_id, completed, completed_at')
-            .order('completed_at', { ascending: false }),
-          supabase
-            .from('quiz_results')
-            .select(
-              'id, student_id, lesson_id, lesson_title, subject_id, score, total_questions, submitted_at'
-            )
-            .order('submitted_at', { ascending: false }),
+          ),
+          getDocs(query(collection(db, 'enrollments'), limit(500))),
+          getDocs(query(collection(db, 'lessonProgress'), limit(500))),
+          getDocs(query(collection(db, 'quizResults'), limit(500))),
         ]);
 
-      const errors = [
-        profilesRes.error,
-        enrollmentsRes.error,
-        progressRes.error,
-        quizzesRes.error,
-      ].filter(Boolean);
-
-      const hasRlsError = errors.some((e) => e?.code === '42501');
-
-      const students: StudentProfile[] = (profilesRes.data ?? []).map((row) => ({
-        id: row.id,
-        fullName: row.full_name,
-        email: row.email,
-        academicLevel: row.academic_level,
-        institution: row.institution ?? '',
-        phone: row.phone ?? '',
-        role: row.role === 'admin' ? 'admin' : 'student',
-        updatedAt: row.updated_at,
-      }));
-
-      const enrollments: CourseEnrollment[] = (enrollmentsRes.data ?? []).map(
-        (row) => ({
-          id: row.id,
-          studentId: row.student_id,
-          subjectId: row.subject_id as SubjectCode,
-          enrolledAt: row.enrolled_at,
+      const students: StudentProfile[] = usersSnap.docs
+        .map((docSnap) => {
+          const row = docSnap.data();
+          return {
+            id: docSnap.id,
+            fullName: String(row.fullName ?? 'শিক্ষার্থী'),
+            email: String(row.email ?? ''),
+            academicLevel: String(row.academicLevel ?? ''),
+            institution: String(row.institution ?? ''),
+            phone: String(row.phone ?? ''),
+            role: row.role === 'admin' ? ('admin' as const) : ('student' as const),
+            updatedAt: toIsoTimestamp(row.updatedAt),
+          };
         })
-      );
+        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 
-      const lessonProgress: LessonCompletionRecord[] = (
-        progressRes.data ?? []
-      ).map((row) => ({
-        id: row.id,
-        studentId: row.student_id,
-        lessonId: row.lesson_id,
-        subjectId: row.subject_id as SubjectCode,
-        completed: Boolean(row.completed),
-        completedAt: row.completed_at,
-      }));
-
-      const quizResults: QuizResultRecord[] = (quizzesRes.data ?? []).map(
-        (row) => ({
-          id: row.id,
-          studentId: row.student_id,
-          lessonId: row.lesson_id,
-          lessonTitle: row.lesson_title,
-          subjectId: row.subject_id as SubjectCode,
-          score: row.score,
-          totalQuestions: row.total_questions,
-          submittedAt: row.submitted_at,
+      const enrollments: CourseEnrollment[] = enrollmentsSnap.docs
+        .map((docSnap) => {
+          const row = docSnap.data();
+          return {
+            id: docSnap.id,
+            studentId: String(row.studentId ?? ''),
+            subjectId: row.subjectId as SubjectCode,
+            enrolledAt: toIsoTimestamp(row.enrolledAt),
+          };
         })
-      );
+        .sort((a, b) => b.enrolledAt.localeCompare(a.enrolledAt));
+
+      const lessonProgress: LessonCompletionRecord[] = progressSnap.docs
+        .map((docSnap) => {
+          const row = docSnap.data();
+          return {
+            id: docSnap.id,
+            studentId: String(row.studentId ?? ''),
+            lessonId: String(row.lessonId ?? ''),
+            subjectId: row.subjectId as SubjectCode,
+            completed: Boolean(row.completed),
+            completedAt: toIsoTimestamp(row.completedAt),
+          };
+        })
+        .sort((a, b) => b.completedAt.localeCompare(a.completedAt));
+
+      const quizResults: QuizResultRecord[] = quizzesSnap.docs
+        .map((docSnap) => {
+          const row = docSnap.data();
+          return {
+            id: docSnap.id,
+            studentId: String(row.studentId ?? ''),
+            lessonId: String(row.lessonId ?? ''),
+            lessonTitle: String(row.lessonTitle ?? ''),
+            subjectId: row.subjectId as SubjectCode,
+            score: Number(row.score ?? 0),
+            totalQuestions: Number(row.totalQuestions ?? 1),
+            submittedAt: toIsoTimestamp(row.submittedAt),
+          };
+        })
+        .sort((a, b) => b.submittedAt.localeCompare(a.submittedAt));
 
       return {
         students,
         enrollments,
         lessonProgress,
         quizResults,
-        readPolicyWarning: hasRlsError,
-        errorMessage:
-          errors.length > 0 && !hasRlsError
-            ? errors[0]?.message ?? 'ডাটাবেস থেকে তথ্য লোড করা যায়নি।'
-            : undefined,
+        readPolicyWarning: false,
         fetchedAt,
       };
     } catch (err) {
+      if (isPermissionDeniedError(err)) {
+        handleFirestoreError(err, OperationType.LIST, 'adminSnapshot');
+      }
       return {
         students: [],
         enrollments: [],
@@ -148,67 +156,48 @@ export const adminService = {
   },
 
   async checkDatabaseDiagnostics(): Promise<TableDiagnosticStatus[]> {
-    if (!isSupabaseConfigured || !supabase) {
+    if (!isFirebaseConfigured || !db) {
       return [];
     }
 
-    const tables: { table: string; label: string }[] = [
-      { table: 'profiles', label: 'শিক্ষার্থী ও অ্যাডমিন প্রোফাইল' },
+    const collectionsToCheck: { table: string; label: string }[] = [
+      { table: 'users', label: 'শিক্ষার্থী ও অ্যাডমিন প্রোফাইল' },
       { table: 'enrollments', label: 'কোর্স এনরোলমেন্ট' },
-      { table: 'lesson_progress', label: 'পাঠ সম্পন্নকরণ ট্র্যাকিং' },
-      { table: 'quiz_results', label: 'কুইজ ফলাফল ইতিহাস' },
-      { table: 'lesson_videos', label: 'লেসন ভিডিও URL' },
+      { table: 'lessonProgress', label: 'পাঠ সম্পন্নকরণ ট্র্যাকিং' },
+      { table: 'quizResults', label: 'কুইজ ফলাফল ইতিহাস' },
+      { table: 'lessonVideos', label: 'লেসন ভিডিও URL' },
     ];
 
     const results = await Promise.all(
-      tables.map(async ({ table, label }) => {
+      collectionsToCheck.map(async ({ table, label }) => {
         try {
-          const { count, error } = await supabase!
-            .from(table)
-            .select('*', { count: 'exact', head: true });
-
-          if (error) {
-            if (error.code === 'PGRST205') {
-              return {
-                table,
-                label,
-                reachable: false,
-                rowCount: null,
-                note: 'টেবিলটি এখনো তৈরি করা হয়নি (Migration প্রয়োজন)',
-              };
-            }
-            if (error.code === '42501') {
-              return {
-                table,
-                label,
-                reachable: false,
-                rowCount: null,
-                note: 'অ্যাডমিন রিড RLS পলিসি যুক্ত করা প্রয়োজন',
-              };
-            }
+          const countSnap = await getCountFromServer(collection(db!, table));
+          return {
+            table,
+            label,
+            reachable: true,
+            rowCount: countSnap.data().count,
+            note: 'সচল ও সংযুক্ত (Cloud Firestore)',
+          };
+        } catch (err) {
+          if (isPermissionDeniedError(err)) {
             return {
               table,
               label,
               reachable: false,
               rowCount: null,
-              note: error.message,
+              note: 'Firestore Security Rules অনুমতি প্রয়োজন',
             };
           }
-
-          return {
-            table,
-            label,
-            reachable: true,
-            rowCount: count ?? 0,
-            note: 'সচল ও সংযুক্ত',
-          };
-        } catch {
           return {
             table,
             label,
             reachable: false,
             rowCount: null,
-            note: 'সংযোগ যাচাই ব্যর্থ',
+            note:
+              err instanceof Error
+                ? err.message
+                : 'সংযোগ যাচাই ব্যর্থ',
           };
         }
       })

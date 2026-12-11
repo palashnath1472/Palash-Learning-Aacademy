@@ -1,14 +1,16 @@
-import React, { useState } from 'react';
+import React from 'react';
 import {
   AlertCircle,
-  Check,
   CheckCircle2,
-  Copy,
   Database,
   RefreshCw,
   ShieldCheck,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
+import {
+  firebaseProjectId,
+  firestoreDatabaseId,
+} from '../../lib/firebaseClient';
 import { TableDiagnosticStatus } from '../../services/adminService';
 import { StudentProfile } from '../../types/student';
 
@@ -19,72 +21,13 @@ interface AdminSystemTabProps {
   profile: StudentProfile | null;
 }
 
-const ADMIN_PANEL_MIGRATION_SQL = `-- Palash Learning Academy — Admin Panel Read-Only RLS Migration
--- Run this SQL in Supabase Dashboard -> SQL Editor to enable Admin Panel analytics
--- (Student Roster, Course Enrollments, Lesson Progress, and Quiz History).
--- Requires public.is_admin_user() from supabase/admin_video_migration.sql or supabase/schema.sql.
-
-create or replace function public.is_admin_user()
-returns boolean
-language sql
-stable
-security definer
-set search_path = public
-as $$
-  select exists (
-    select 1
-    from public.profiles
-    where id = auth.uid()
-      and role = 'admin'
-  );
-$$;
-
-drop policy if exists "Admins can view all profiles" on public.profiles;
-create policy "Admins can view all profiles"
-  on public.profiles
-  for select
-  to authenticated
-  using (public.is_admin_user());
-
-drop policy if exists "Admins can view all enrollments" on public.enrollments;
-create policy "Admins can view all enrollments"
-  on public.enrollments
-  for select
-  to authenticated
-  using (public.is_admin_user());
-
-drop policy if exists "Admins can view all lesson progress" on public.lesson_progress;
-create policy "Admins can view all lesson progress"
-  on public.lesson_progress
-  for select
-  to authenticated
-  using (public.is_admin_user());
-
-drop policy if exists "Admins can view all quiz results" on public.quiz_results;
-create policy "Admins can view all quiz results"
-  on public.quiz_results
-  for select
-  to authenticated
-  using (public.is_admin_user());`;
-
 export const AdminSystemTab: React.FC<AdminSystemTabProps> = ({
   diagnostics,
   isCheckingDiagnostics,
   onRecheckDiagnostics,
   profile,
 }) => {
-  const { isSupabaseConfigured, user } = useAuth();
-  const [copiedSql, setCopiedSql] = useState(false);
-
-  const handleCopySql = async () => {
-    try {
-      await navigator.clipboard.writeText(ADMIN_PANEL_MIGRATION_SQL);
-      setCopiedSql(true);
-      window.setTimeout(() => setCopiedSql(false), 2500);
-    } catch {
-      setCopiedSql(false);
-    }
-  };
+  const { isFirebaseConfigured, user } = useAuth();
 
   return (
     <div className="space-y-6">
@@ -97,13 +40,17 @@ export const AdminSystemTab: React.FC<AdminSystemTabProps> = ({
             </div>
             <div>
               <h2 className="text-base font-bold text-[#0B1F3A]">
-                যাচাইকৃত অ্যাডমিন অ্যাকাউন্ট ও নিরাপত্তা ব্যবস্থা
+                যাচাইকৃত অ্যাডমিন অ্যাকাউন্ট ও Firebase নিরাপত্তা
               </h2>
               <p className="text-xs sm:text-sm text-slate-600 mt-1">
                 {profile?.fullName ?? 'Admin User'} ·{' '}
                 <span className="font-[var(--font-mono)]">
                   {profile?.email ?? user?.email ?? '—'}
                 </span>
+              </p>
+              <p className="text-xs text-slate-500 mt-1 font-[var(--font-mono)]">
+                Project: {firebaseProjectId || '—'} · Database:{' '}
+                {firestoreDatabaseId || '—'}
               </p>
             </div>
           </div>
@@ -120,27 +67,27 @@ export const AdminSystemTab: React.FC<AdminSystemTabProps> = ({
             </span>
             <span
               className={
-                isSupabaseConfigured ? 'text-emerald-700' : 'text-red-700'
+                isFirebaseConfigured ? 'text-emerald-700' : 'text-red-700'
               }
             >
-              {isSupabaseConfigured
-                ? 'Supabase Auth সংযুক্ত'
-                : 'Supabase কনফিগার বাকি'}
+              {isFirebaseConfigured
+                ? 'Firebase Auth ও Firestore সংযুক্ত'
+                : 'Firebase কনফিগার বাকি'}
             </span>
           </div>
         </div>
       </section>
 
-      {/* Live Supabase Table Diagnostics */}
+      {/* Live Firestore Collection Diagnostics */}
       <section className="bg-white rounded-xl border border-slate-200 overflow-hidden">
         <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-base font-bold text-[#0B1F3A] flex items-center gap-2">
               <Database className="w-4 h-4 text-[#1D4ED8]" />
-              <span>Supabase ডাটাবেস টেবিল ও RLS সংযোগ অবস্থা</span>
+              <span>Cloud Firestore কালেকশন ও রুলস অবস্থা</span>
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              প্রতিটি টেবিলের অ্যাক্সেস অনুমতি ও বর্তমান রেকর্ডের সংখ্যা সরাসরি ডাটাবেস থেকে যাচাই করা হয়
+              প্রতিটি Firestore কালেকশনের অ্যাক্সেস অনুমতি ও বর্তমান ডকুমেন্ট সংখ্যা সরাসরি ডাটাবেস থেকে যাচাই করা হয়
             </p>
           </div>
 
@@ -165,10 +112,10 @@ export const AdminSystemTab: React.FC<AdminSystemTabProps> = ({
           <table className="w-full text-left border-collapse text-sm">
             <thead>
               <tr className="bg-[#F8FAFC] border-b border-slate-200 text-xs text-slate-600">
-                <th className="py-3 px-5 font-semibold">টেবিল</th>
+                <th className="py-3 px-5 font-semibold">কালেকশন</th>
                 <th className="py-3 px-4 font-semibold">বিবরণ</th>
                 <th className="py-3 px-4 font-semibold">অবস্থা</th>
-                <th className="py-3 px-4 font-semibold text-right">মোট রেকর্ড</th>
+                <th className="py-3 px-4 font-semibold text-right">মোট ডকুমেন্ট</th>
                 <th className="py-3 px-5 font-semibold">নোট</th>
               </tr>
             </thead>
@@ -179,7 +126,7 @@ export const AdminSystemTab: React.FC<AdminSystemTabProps> = ({
                     colSpan={5}
                     className="py-8 px-6 text-center text-sm text-slate-500"
                   >
-                    ডাটাবেস সংযোগ যাচাই করা হচ্ছে...
+                    Firestore সংযোগ যাচাই করা হচ্ছে...
                   </td>
                 </tr>
               ) : diagnostics.length === 0 ? (
@@ -227,49 +174,6 @@ export const AdminSystemTab: React.FC<AdminSystemTabProps> = ({
               )}
             </tbody>
           </table>
-        </div>
-      </section>
-
-      {/* SQL Migration Guide Card */}
-      <section className="bg-white rounded-xl border border-slate-200 overflow-hidden">
-        <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="text-base font-bold text-[#0B1F3A]">
-              Admin Panel RLS Migration SQL
-            </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              শিক্ষার্থী তালিকা, এনরোলমেন্ট ও কুইজ ফলাফল পড়ার অনুমতি সক্রিয় করতে Supabase Dashboard → SQL Editor-এ নিচের SQL রান করুন
-              (ভিডিও টেবিলের জন্য{' '}
-              <code className="font-[var(--font-mono)]">
-                supabase/admin_video_migration.sql
-              </code>{' '}
-              ব্যবহার করুন)।
-            </p>
-          </div>
-
-          <button
-            type="button"
-            onClick={handleCopySql}
-            className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-1.5 text-xs font-semibold text-white bg-[#0B1F3A] hover:bg-[#13315C] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            {copiedSql ? (
-              <>
-                <Check className="w-3.5 h-3.5 text-emerald-300" />
-                <span>কপি হয়েছে</span>
-              </>
-            ) : (
-              <>
-                <Copy className="w-3.5 h-3.5" />
-                <span>SQL কপি করুন</span>
-              </>
-            )}
-          </button>
-        </div>
-
-        <div className="p-5 bg-[#0B1F3A] text-slate-100 overflow-x-auto">
-          <pre className="text-xs font-[var(--font-mono)] leading-relaxed whitespace-pre">
-            {ADMIN_PANEL_MIGRATION_SQL}
-          </pre>
         </div>
       </section>
     </div>
